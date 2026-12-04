@@ -1,0 +1,229 @@
+# Helios *arr stack
+#
+#   Seerr -> Radarr / Sonarr -> Prowlarr -> Deluge (inside Gluetun + NordVPN) -> Jellyfin
+#
+# All values come from .env (see .env.example; scripts/install.sh writes it).
+# Secrets live only in .env, which git ignores.
+#
+#   docker compose up -d                          # start the stack
+#   docker compose --profile init run --rm init   # configure every app through its API (idempotent)
+#   scripts/verify.sh                             # VPN, kill-switch and health checks
+
+name: helios-arr
+
+x-common: &common
+  restart: unless-stopped
+  networks: [helios]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-lsio-env: &lsio-env
+  PUID: ${PUID:-1000}
+  PGID: ${PGID:-1000}
+  TZ: ${TZ:-Etc/UTC}
+  UMASK: "002"
+
+services:
+  # ---------------------------------------------------------------- VPN
+  gluetun:
+    <<: *common
+    image: ${GLUETUN_IMAGE:-qmcgaw/gluetun:v3}
+    container_name: helios-gluetun
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      VPN_SERVICE_PROVIDER: nordvpn
+      VPN_TYPE: ${VPN_TYPE:-openvpn}
+      OPENVPN_PROTOCOL: ${OPENVPN_PROTOCOL:-udp}
+      OPENVPN_USER: ${NORDVPN_USER:-}
+      OPENVPN_PASSWORD: ${NORDVPN_PASSWORD:-}
+      WIREGUARD_PRIVATE_KEY: ${NORDVPN_WIREGUARD_PRIVATE_KEY:-}
+      WIREGUARD_ADDRESSES: ${NORDVPN_WIREGUARD_ADDRESSES:-}
+      # Torrenting is allowed only on NordVPN P2P servers.
+      SERVER_CATEGORIES: P2P
+      SERVER_COUNTRIES: ${NORDVPN_SERVER_COUNTRIES:-}
+      # Kill-switch: Gluetun's firewall blocks all traffic that is not in the tunnel.
+      FIREWALL_OUTBOUND_SUBNETS: ${LAN_SUBNET:-}
+      DOT: "on"
+      HTTP_CONTROL_SERVER_ADDRESS: ":8000"
+      HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE: '{"auth":"apikey","apikey":"${GLUETUN_CONTROL_API_KEY:?run scripts/install.sh}"}'
+      PUBLICIP_ENABLED: "true"
+    ports:
+      # Deluge shares this network namespace, so its Web UI is published here.
+      - "${BIND_ADDRESS:-0.0.0.0}:${DELUGE_PORT:-8112}:8112"
+    # The first OpenVPN connection can take longer than the image's default
+    # health window; without this, `up -d` fails "dependency failed to start".
+    healthcheck:
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s
+    volumes:
+      - ${CONFIG_ROOT:?run scripts/install.sh}/gluetun:/gluetun
+
+  # ------------------------------------------------------------ download
+  deluge:
+    restart: unless-stopped
+    image: ${DELUGE_IMAGE:-lscr.io/linuxserver/deluge:latest}
+    container_name: helios-deluge
+    # Kill-switch: Deluge has no network of its own. When Gluetun stops or the
+    # tunnel drops, Deluge loses all connectivity instead of leaking.
+    network_mode: "service:gluetun"
+    depends_on:
+      gluetun: { condition: service_healthy, restart: true }
+    environment:
+      <<: *lsio-env
+      DELUGE_LOGLEVEL: error
+    # Self-heal: when Gluetun's container restarts outside compose (crash, OOM,
+    # plain `docker restart`), Deluge keeps the OLD network namespace, which has
+    # only loopback (fail-closed, no leak, but downloads stop). Gluetun's control
+    # server on 127.0.0.1:8000 lives in the shared namespace: when it is gone,
+    # stop PID 1 so the restart policy re-attaches Deluge to the new namespace.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null -m 5 http://127.0.0.1:8000/ || { kill 1; exit 1; }; curl -fs -o /dev/null -m 5 http://127.0.0.1:8112/"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    volumes:
+      - ${CONFIG_ROOT:?run scripts/install.sh}/deluge:/config
+      - ${DATA_ROOT:?run scripts/install.sh}:/data
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # ------------------------------------------------------------- indexers
+  prowlarr:
+    <<: *common
+    image: ${PROWLARR_IMAGE:-lscr.io/linuxserver/prowlarr:latest}
+    container_name: helios-prowlarr
+    environment:
+      <<: *lsio-env
+      PROWLARR__AUTH__APIKEY: ${PROWLARR_API_KEY:?run scripts/install.sh}
+      PROWLARR__AUTH__METHOD: Forms
+      PROWLARR__AUTH__REQUIRED: DisabledForLocalAddresses
+    ports: ["${BIND_ADDRESS:-0.0.0.0}:${PROWLARR_PORT:-9696}:9696"]
+    volumes:
+      - ${CONFIG_ROOT:?run scripts/install.sh}/prowlarr:/config
+
+  # ---------------------------------------------------------------- media
+  radarr:
+    <<: *common
+    image: ${RADARR_IMAGE:-lscr.io/linuxserver/radarr:latest}
+    container_name: helios-radarr
+    environment:
+      <<: *lsio-env
+      RADARR__AUTH__APIKEY: ${RADARR_API_KEY:?run scripts/install.sh}
+      RADARR__AUTH__METHOD: Forms
+      RADARR__AUTH__REQUIRED: DisabledForLocalAddresses
+    ports: ["${BIND_ADDRESS:-0.0.0.0}:${RADARR_PORT:-7878}:7878"]
+    volumes:
+      - ${CONFIG_ROOT:?run scripts/install.sh}/radarr:/config
+      - ${DATA_ROOT:?run scripts/install.sh}:/data   # one mount for torrents + media: hardlinks and atomic moves
+
+  sonarr:
+    <<: *common
+    image: ${SONARR_IMAGE:-lscr.io/linuxserver/sonarr:latest}
+    container_name: helios-sonarr
+    environment:
+      <<: *lsio-env
+      SONARR__AUTH__APIKEY: ${SONARR_API_KEY:?run scripts/install.sh}
+      SONARR__AUTH__METHOD: Forms
+      SONARR__AUTH__REQUIRED: DisabledForLocalAddresses
+    ports: ["${BIND_ADDRESS:-0.0.0.0}:${SONARR_PORT:-8989}:8989"]
+    volumes:
+      - ${CONFIG_ROOT:?run scripts/install.sh}/sonarr:/config
+      - ${DATA_ROOT:?run scripts/install.sh}:/data
+
+  jellyfin:
+    <<: *common
+    image: ${JELLYFIN_IMAGE:-jellyfin/jellyfin:latest}
+    container_name: helios-jellyfin
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      JELLYFIN_PublishedServerUrl: ${JELLYFIN_PUBLISHED_URL:-}
+    ports: ["${BIND_ADDRESS:-0.0.0.0}:${JELLYFIN_PORT:-8096}:8096"]
+    volumes:
+      - ${CONFIG_ROOT:?run scripts/install.sh}/jellyfin/config:/config
+      - ${CONFIG_ROOT:?run scripts/install.sh}/jellyfin/cache:/cache
+      - ${DATA_ROOT:?run scripts/install.sh}/media:/data/media:ro
+
+  # ------------------------------------------------------------- requests
+  seerr:
+    <<: *common
+    image: ${SEERR_IMAGE:-ghcr.io/seerr-team/seerr:latest}
+    container_name: helios-seerr
+    init: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      LOG_LEVEL: info
+    ports: ["${BIND_ADDRESS:-0.0.0.0}:${SEERR_PORT:-5055}:5055"]
+    volumes:
+      - ${CONFIG_ROOT:?run scripts/install.sh}/seerr:/app/config
+
+  # -------------------------------------------------------------- console
+  console:
+    <<: *common
+    build: ./console
+    image: helios-arr/console:local
+    container_name: helios-console
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      PORT: "8088"
+      RADARR_URL: http://radarr:7878
+      RADARR_API_KEY: ${RADARR_API_KEY:?run scripts/install.sh}
+      SONARR_URL: http://sonarr:8989
+      SONARR_API_KEY: ${SONARR_API_KEY:?run scripts/install.sh}
+      PROWLARR_URL: http://prowlarr:9696
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY:?run scripts/install.sh}
+      JELLYFIN_URL: http://jellyfin:8096
+      SEERR_URL: http://seerr:5055
+      DELUGE_URL: http://gluetun:8112
+      DELUGE_PASSWORD: ${DELUGE_PASSWORD:?run scripts/install.sh}
+      GLUETUN_URL: http://gluetun:8000
+      GLUETUN_CONTROL_API_KEY: ${GLUETUN_CONTROL_API_KEY}
+      # Links shown in the browser (host name or IP of the server).
+      PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+      PUBLIC_PORTS: "jellyfin=${JELLYFIN_PORT:-8096},seerr=${SEERR_PORT:-5055},radarr=${RADARR_PORT:-7878},sonarr=${SONARR_PORT:-8989},prowlarr=${PROWLARR_PORT:-9696},deluge=${DELUGE_PORT:-8112}"
+    ports: ["${BIND_ADDRESS:-0.0.0.0}:${CONSOLE_PORT:-8088}:8088"]
+    volumes:
+      - ${DATA_ROOT:?run scripts/install.sh}:/data:ro   # disk usage only
+
+  # -------------------------------------------- one-shot configuration
+  init:
+    profiles: [init]
+    image: ${PYTHON_IMAGE:-python:3.12-alpine}
+    networks: [helios]
+    restart: "no"
+    working_dir: /app
+    command: ["python", "-u", "bootstrap.py"]
+    environment:
+      RADARR_URL: http://radarr:7878
+      RADARR_API_KEY: ${RADARR_API_KEY:?run scripts/install.sh}
+      SONARR_URL: http://sonarr:8989
+      SONARR_API_KEY: ${SONARR_API_KEY:?run scripts/install.sh}
+      PROWLARR_URL: http://prowlarr:9696
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY:?run scripts/install.sh}
+      DELUGE_URL: http://gluetun:8112
+      DELUGE_HOST: gluetun
+      DELUGE_PASSWORD: ${DELUGE_PASSWORD:?run scripts/install.sh}
+      JELLYFIN_URL: http://jellyfin:8096
+      SEERR_URL: http://seerr:5055
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run scripts/install.sh}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@helios.local}
+      MOVIES_ROOT: /data/media/movies
+      TV_ROOT: /data/media/tv
+      DOWNLOADS_ROOT: /data/torrents
+    volumes:
+      - ./bootstrap:/app:ro
+
+networks:
+  helios:
+    name: helios-arr

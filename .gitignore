@@ -1,0 +1,10 @@
+.dccs/
+# Secrets: never commit, never sync to the build node
+nordvpn-credential
+*nordvpn*.conf
+*.ovpn
+.env
+secrets/
+# Local tooling and outputs
+.mcp.json
+backups/

@@ -1,0 +1,171 @@
+"""E2E assertions: read every app's API and check what bootstrap.py configured.
+
+Runs after bootstrap.py (twice) inside the e2e job. Also registers the mock
+Torznab indexer in Prowlarr and checks that Prowlarr syncs it to Radarr and Sonarr.
+Exit 0 only if every check passes.
+"""
+
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bootstrap"))
+from bootstrap import JF_CLIENT, StepError, arr_api, arr_login_ok, call, session  # noqa: E402
+
+E = os.environ
+FAILURES = []
+
+
+def check(name, ok, detail=""):
+    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  ({detail})" if detail and not ok else ""), flush=True)
+    if not ok:
+        FAILURES.append(name)
+
+
+def arrs():
+    for app, prefix, root_env, category_field, category in (
+        ("radarr", "RADARR", "MOVIES_ROOT", "movieCategory", "radarr"),
+        ("sonarr", "SONARR", "TV_ROOT", "tvCategory", "tv-sonarr"),
+    ):
+        print(f"{app}:")
+        api = arr_api(prefix, "v3")
+        roots = [r["path"].rstrip("/") for r in api("GET", "/rootfolder")]
+        check(f"{app} has exactly one root folder {E[root_env]}", roots == [E[root_env].rstrip("/")], roots)
+        clients = api("GET", "/downloadclient")
+        deluge = [c for c in clients if c["implementation"] == "Deluge"]
+        check(f"{app} has exactly one download client (Deluge)", len(clients) == 1 and len(deluge) == 1,
+              [c["name"] for c in clients])
+        if deluge:
+            fields = {f["name"]: f.get("value") for f in deluge[0]["fields"]}
+            check(f"{app} Deluge host={E['DELUGE_HOST']} port=8112 category={category}",
+                  fields.get("host") == E["DELUGE_HOST"] and fields.get("port") == 8112
+                  and fields.get(category_field) == category, fields)
+            try:
+                api("POST", "/downloadclient/test", deluge[0])
+                check(f"{app} Deluge connection test", True)
+            except StepError as e:
+                check(f"{app} Deluge connection test", False, e)
+        rename = "renameMovies" if app == "radarr" else "renameEpisodes"
+        check(f"{app} {rename} on", api("GET", "/config/naming").get(rename) is True)
+        check(f"{app} hardlinks on", api("GET", "/config/mediamanagement").get("copyUsingHardlinks") is True)
+        web_login(app, prefix, api)
+
+
+def web_login(app, prefix, api):
+    host = api("GET", "/config/host")
+    check(f"{app} forms auth user {E['ADMIN_USER']}",
+          host.get("authenticationMethod") == "forms" and host.get("username") == E["ADMIN_USER"], host.get("username"))
+    check(f"{app} auth not required for local addresses (compose env still wins)",
+          host.get("authenticationRequired") == "disabledForLocalAddresses", host.get("authenticationRequired"))
+    check(f"{app} web login with ADMIN_PASSWORD", arr_login_ok(prefix, E["ADMIN_USER"], E["ADMIN_PASSWORD"]))
+    check(f"{app} web login rejects a wrong password", not arr_login_ok(prefix, E["ADMIN_USER"], "wrong-password"))
+
+
+def prowlarr():
+    print("prowlarr:")
+    api = arr_api("PROWLARR", "v1")
+    apps = sorted(a["implementation"] for a in api("GET", "/applications"))
+    check("prowlarr has exactly 2 applications (Radarr, Sonarr)", apps == ["Radarr", "Sonarr"], apps)
+    clients = [c["implementation"] for c in api("GET", "/downloadclient")]
+    check("prowlarr has exactly one download client (Deluge)", clients == ["Deluge"], clients)
+    web_login("prowlarr", "PROWLARR", api)
+
+
+def mock_indexer():
+    print("mock indexer (Prowlarr -> Radarr/Sonarr sync):")
+    url = E.get("MOCK_TORZNAB_URL")
+    if not url:
+        print("  [SKIP] MOCK_TORZNAB_URL not set: the sidecars cannot reach the job container")
+        return
+    api = arr_api("PROWLARR", "v1")
+    if not any(i["name"] == "Helios Mock" for i in api("GET", "/indexer")):
+        schema = [s for s in api("GET", "/indexer/schema") if s["implementation"] == "Torznab"]
+        indexer = next((s for s in schema if s.get("name") == "Generic Torznab"), schema[0])
+        for f in indexer["fields"]:
+            if f["name"] == "baseUrl":
+                f["value"] = url
+            elif f["name"] == "apiPath":
+                f["value"] = "/api"
+        indexer.update(name="Helios Mock", enable=True, appProfileId=1, priority=25)
+        try:
+            api("POST", "/indexer", indexer)  # Prowlarr queries caps + a test search first
+        except StepError as e:
+            check("prowlarr accepts the mock Torznab indexer", False, e)
+            return
+    check("prowlarr accepts the mock Torznab indexer", True)
+    api("POST", "/command", {"name": "ApplicationIndexerSync"})
+    for app, prefix in (("radarr", "RADARR"), ("sonarr", "SONARR")):
+        arr, names = arr_api(prefix, "v3"), []
+        for _ in range(60):
+            names = [i["name"] for i in arr("GET", "/indexer")]
+            if any("Helios Mock" in n for n in names):
+                break
+            time.sleep(2)
+        check(f"prowlarr synced the mock indexer to {app}", any("Helios Mock" in n for n in names), names)
+
+
+def jellyfin():
+    print("jellyfin:")
+    base = E["JELLYFIN_URL"].rstrip("/")
+    check("jellyfin startup wizard completed", call("GET", base + "/System/Info/Public").get("StartupWizardCompleted") is True)
+    auth = call("POST", base + "/Users/AuthenticateByName", {"Username": E["ADMIN_USER"], "Pw": E["ADMIN_PASSWORD"]},
+                {"Authorization": JF_CLIENT})
+    check("jellyfin admin login", bool(auth.get("AccessToken")) and auth["User"]["Policy"]["IsAdministrator"])
+    headers = {"Authorization": f'{JF_CLIENT}, Token="{auth["AccessToken"]}"'}
+    folders = sorted((f["Name"], f.get("CollectionType")) for f in call("GET", base + "/Library/VirtualFolders", headers=headers))
+    check("jellyfin has exactly 2 libraries (Movies, Shows)", folders == [("Movies", "movies"), ("Shows", "tvshows")], folders)
+
+
+def seerr():
+    print("seerr:")
+    base, opener = E["SEERR_URL"].rstrip("/") + "/api/v1", session()
+    check("seerr is initialized", call("GET", base + "/settings/public").get("initialized") is True)
+    call("POST", base + "/auth/jellyfin", {"username": E["ADMIN_USER"], "password": E["ADMIN_PASSWORD"]}, opener=opener)
+    me = call("GET", base + "/auth/me", opener=opener)
+    check("seerr login as the Jellyfin admin", me.get("id") == 1, me.get("id"))
+    libraries = call("GET", base + "/settings/jellyfin/library", opener=opener)
+    enabled = sorted(lib["name"] for lib in libraries if lib.get("enabled"))
+    check("seerr has Movies and Shows enabled", enabled == ["Movies", "Shows"], enabled)
+    for app in ("radarr", "sonarr"):
+        servers = call("GET", f"{base}/settings/{app}", opener=opener)
+        check(f"seerr has exactly 1 {app} server (default)", len(servers) == 1 and servers[0]["isDefault"],
+              [(s["name"], s["hostname"]) for s in servers])
+
+
+def deluge():
+    print("deluge:")
+    url = E["DELUGE_URL"].rstrip("/") + "/json"
+
+    def rpc(opener, method, *params):
+        return call("POST", url, {"method": method, "params": list(params), "id": 1}, opener=opener)["result"]
+
+    opener = session()
+    check("deluge login with DELUGE_PASSWORD", rpc(opener, "auth.login", E["DELUGE_PASSWORD"]) is True)
+    check("deluge default password 'deluge' rejected", rpc(session(), "auth.login", "deluge") is False)
+    check("deluge web UI connected to the daemon", rpc(opener, "web.connected") is True)
+    config = rpc(opener, "core.get_config")
+    for key in ("upnp", "natpmp", "lsd", "random_port"):
+        check(f"deluge {key} is off", config.get(key) is False, config.get(key))
+    check(f"deluge download_location = {E['DOWNLOADS_ROOT']}", config.get("download_location") == E["DOWNLOADS_ROOT"],
+          config.get("download_location"))
+    check("deluge Label plugin enabled", "Label" in rpc(opener, "core.get_enabled_plugins"))
+    labels = rpc(opener, "label.get_labels")
+    check("deluge labels radarr and tv-sonarr exist (created by the *arr connection tests)",
+          {"radarr", "tv-sonarr"} <= set(labels), labels)
+
+
+def main():
+    for step in (deluge, arrs, prowlarr, mock_indexer, jellyfin, seerr):
+        try:
+            step()
+        except StepError as e:
+            check(f"{step.__name__}: API call", False, e)
+    if FAILURES:
+        print(f"\nE2E FAILED: {len(FAILURES)} check(s): " + "; ".join(FAILURES))
+        return 1
+    print("\nE2E PASSED: all checks green")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
