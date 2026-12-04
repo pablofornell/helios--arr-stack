@@ -8,3 +8,5 @@ secrets/
 # Local tooling and outputs
 .mcp.json
 backups/
+__pycache__/
+*.pyc
