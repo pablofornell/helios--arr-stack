@@ -281,7 +281,86 @@ def arr(app):
         record(app, "hardlinks", "ok")
 
     jellyfin_connection(app, api)
+    language_rules(app, api)
     web_login(app, prefix, api)
+
+
+BLOCK = -10000  # far below every profile's minimum score (0): the release is rejected
+
+
+def language_rules(app, api):
+    """Accept English or Spanish (Spain) releases only; reject Latin-American Spanish dubs.
+
+    Custom formats scored BLOCK in every quality profile. Profiles allow upgrades, so a
+    file that now scores BLOCK (e.g. a Latino dub grabbed before) is replaced when a better
+    release appears. Radarr's profile language goes from "Original" to "Any", or a Spanish
+    (Spain) dub of an English film would be rejected.
+    """
+    langs = {l["name"]: l["id"] for l in api("GET", "/language")}
+    spec_schema = {s["implementation"]: s for s in api("GET", "/customformat/schema")}
+
+    def spec(name, implementation, value, negate=False, required=False):
+        out = json.loads(json.dumps(spec_schema[implementation]))
+        set_fields(out, {"value": value})
+        out.update(name=name, negate=negate, required=required)
+        return out
+
+    # Conditions of DIFFERENT types inside one custom format are ANDed by Radarr/Sonarr, so
+    # the language rule and the title rule for Latino dubs are two formats.
+    latino_title = (r"(?i)\b(latino|latam|es[ ._-]?419|lat(in)?[ ._-]?spa(nish)?"
+                    r"|lat[ ._-]?(eng|ing|en|cast)|(eng|ing|en|cast)[ ._-]?lat|dual[ ._-]?lat)\b")
+    wanted = {
+        "Spanish (Latino) language": [
+            spec("Latino language", "LanguageSpecification", langs["Spanish (Latino)"]),
+        ],
+        "Spanish (Latino) in title": [
+            spec("Latino in title", "ReleaseTitleSpecification", latino_title),
+        ],
+        # Required conditions are ANDed: matches when no language is English or Spanish, and
+        # the title has no English-dub tag. Untagged releases parse as "Unknown" (Sonarr uses
+        # the series' original language instead): let Unknown through. "Dual-Audio" (anime:
+        # Japanese + English) only parses as Japanese, hence the title condition.
+        "Not English or Spanish": [
+            spec("Not English", "LanguageSpecification", langs["English"], negate=True, required=True),
+            spec("Not Spanish", "LanguageSpecification", langs["Spanish"], negate=True, required=True),
+            spec("Not Unknown", "LanguageSpecification", langs["Unknown"], negate=True, required=True),
+            spec("No English dub tag", "ReleaseTitleSpecification",
+                 r"(?i)\b(dual[ ._-]?audio|eng(lish)?[ ._-]?dub(bed)?)\b", negate=True, required=True),
+        ],
+    }
+    def signature(specs):
+        return sorted((x["implementation"], x["negate"], x["required"], str(field(x, "value"))) for x in specs)
+
+    existing = {c["name"]: c for c in api("GET", "/customformat")}
+    ids = {}
+    for name, specs in wanted.items():
+        cf = existing.get(name)
+        if cf is None:
+            cf = api("POST", "/customformat", {"name": name, "includeCustomFormatWhenRenaming": False,
+                                              "specifications": specs})
+            record(app, f"custom format '{name}'", "created")
+        elif signature(cf["specifications"]) != signature(specs):
+            cf["specifications"] = specs
+            cf = api("PUT", f"/customformat/{cf['id']}", cf)
+            record(app, f"custom format '{name}'", "updated")
+        else:
+            record(app, f"custom format '{name}'", "ok")
+        ids[cf["id"]] = name
+
+    changed = []
+    for profile in api("GET", "/qualityprofile"):
+        before = json.dumps(profile, sort_keys=True)
+        items = {i["format"]: i for i in profile.get("formatItems", [])}
+        for cf_id, name in ids.items():
+            items.setdefault(cf_id, {"format": cf_id, "name": name})["score"] = BLOCK
+        profile["formatItems"] = list(items.values())
+        profile["upgradeAllowed"] = True
+        if "language" in profile and profile["language"].get("name") != "Any":
+            profile["language"] = {"id": langs["Any"], "name": "Any"}
+        if json.dumps(profile, sort_keys=True) != before:
+            api("PUT", f"/qualityprofile/{profile['id']}", profile)
+            changed.append(profile["name"])
+    record(app, "quality profiles (language rules)", "updated " + ", ".join(changed) if changed else "ok")
 
 
 # Events after which Radarr/Sonarr ask Jellyfin to rescan. Jellyfin cannot watch an NFS

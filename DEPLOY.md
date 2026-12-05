@@ -309,6 +309,26 @@ use and save. Prowlarr syncs them to Radarr and Sonarr automatically.
 Some public indexers sit behind Cloudflare and need FlareSolverr; that is not yet
 part of this stack (see `TODO.md`).
 
+### Audio language rules (set by init)
+
+Radarr and Sonarr accept **English or Spanish (Spain)** releases only. Three
+custom formats score -10000 in every quality profile, so matching releases are
+rejected:
+
+| Custom format | Matches |
+| --- | --- |
+| `Spanish (Latino) language` | parsed language "Spanish (Latino)" |
+| `Spanish (Latino) in title` | `Latino`, `LATAM`, `ES-419`, `Lat-Eng`, `Dual Lat`... in the release name |
+| `Not English or Spanish` | no English, Spanish or Unknown language, and no `Dual-Audio` / `English Dub` tag |
+
+Untagged releases parse as "Unknown" and pass; Sonarr then assumes the
+series' original language (a Japanese anime without an English-dub tag is
+rejected). Profiles allow upgrades, so a file that now scores -10000 is
+replaced when an acceptable release appears. Radarr's profile language is
+"Any" (with "Original", a Spanish dub of an English film is rejected). To
+change the rules, edit `language_rules()` in `bootstrap/bootstrap.py` and run
+init again.
+
 ### Add the stack to the home dashboard (`dashboard.home.lan`)
 
 Do this **after** `scripts/verify.sh` passes. The owner wants the stack on the

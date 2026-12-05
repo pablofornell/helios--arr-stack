@@ -8,6 +8,7 @@ Exit 0 only if every check passes.
 import os
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "bootstrap"))
 from bootstrap import JF_CLIENT, StepError, arr_api, arr_login_ok, call, session  # noqa: E402
@@ -59,6 +60,23 @@ def arrs():
                 check(f"{app} Jellyfin connection test", True)
             except StepError as e:
                 check(f"{app} Jellyfin connection test", False, e)
+        formats = {c["name"]: c["id"] for c in api("GET", "/customformat")}
+        wanted = ("Spanish (Latino) language", "Spanish (Latino) in title", "Not English or Spanish")
+        check(f"{app} has the language custom formats", all(n in formats for n in wanted), sorted(formats))
+        profiles = api("GET", "/qualityprofile")
+        blocked = all(
+            {i["format"]: i["score"] for i in q["formatItems"]}.get(formats.get(n)) == -10000
+            for q in profiles for n in wanted)
+        check(f"{app} every profile blocks Latino / other languages (score -10000), upgrades on",
+              blocked and all(q["upgradeAllowed"] for q in profiles))
+        if app == "radarr":
+            check("radarr profile language is Any (not Original)",
+                  all(q["language"]["name"] == "Any" for q in profiles), [q["language"]["name"] for q in profiles])
+        for title, expect in (("Show.S01E01.1080p.WEB-DL.Doblaje.Latino-GRP", True),
+                              ("Show.S01E01.1080p.WEB-DL.Castellano-GRP", False)):
+            path = "/parse?" + urllib.parse.urlencode({"title": title.replace("S01E01", "2020") if app == "radarr" else title})
+            names = [c["name"] for c in api("GET", path).get("customFormats", [])]
+            check(f"{app} {'blocks' if expect else 'accepts'} '{title}'", bool(names) == expect, names)
         web_login(app, prefix, api)
 
 
