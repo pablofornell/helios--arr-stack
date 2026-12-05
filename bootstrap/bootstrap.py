@@ -285,11 +285,28 @@ def arr(app):
     web_login(app, prefix, api)
 
 
+# The profile Seerr requests with also takes 720p and DVD-level releases, but only when no
+# 1080p exists: the cutoff stays 1080p and upgrades are on, so a better copy replaces it.
+FALLBACK_PROFILE = "HD-1080p"
+FALLBACK_QUALITIES = {"DVD", "DVD-R", "WEBDL-480p", "WEBRip-480p", "Bluray-480p", "Bluray-576p",
+                      "HDTV-720p", "WEBDL-720p", "WEBRip-720p", "Bluray-720p"}
+
+
+def allow_qualities(profile, names):
+    for item in profile["items"]:
+        members = item.get("items") or [item]
+        for member in members:
+            if member["quality"]["name"] in names:
+                member["allowed"] = True
+        if any(m["allowed"] for m in members):
+            item["allowed"] = True
+
+
 BLOCK = -10000  # far below every profile's minimum score (0): the release is rejected
 
 
 def language_rules(app, api):
-    """Accept English or Spanish (Spain) releases only; reject Latin-American Spanish dubs.
+    """Accept English, Spanish (Spain) or Japanese releases only; reject Latin-American Spanish dubs.
 
     Custom formats scored BLOCK in every quality profile. Profiles allow upgrades, so a
     file that now scores BLOCK (e.g. a Latino dub grabbed before) is replaced when a better
@@ -316,18 +333,15 @@ def language_rules(app, api):
         "Spanish (Latino) in title": [
             spec("Latino in title", "ReleaseTitleSpecification", latino_title),
         ],
-        # Required conditions are ANDed: matches when no language is English or Spanish, and
-        # the title has no English-dub tag. Untagged releases parse as "Unknown" (Sonarr uses
-        # the series' original language instead): let Unknown through. "Dual-Audio" (anime:
-        # Japanese + English) only parses as Japanese, hence the title condition.
-        "Not English or Spanish": [
-            spec("Not English", "LanguageSpecification", langs["English"], negate=True, required=True),
-            spec("Not Spanish", "LanguageSpecification", langs["Spanish"], negate=True, required=True),
-            spec("Not Unknown", "LanguageSpecification", langs["Unknown"], negate=True, required=True),
-            spec("No English dub tag", "ReleaseTitleSpecification",
-                 r"(?i)\b(dual[ ._-]?audio|eng(lish)?[ ._-]?dub(bed)?)\b", negate=True, required=True),
+        # Required conditions of one type are ANDed: matches when no language is English,
+        # Spanish or Japanese (anime). Untagged releases parse as "Unknown": let them through
+        # (Sonarr then assumes the series' original language).
+        "Unwanted language": [
+            spec(f"Not {name}", "LanguageSpecification", langs[name], negate=True, required=True)
+            for name in ("English", "Spanish", "Japanese", "Unknown")
         ],
     }
+
     def signature(specs):
         return sorted((x["implementation"], x["negate"], x["required"], str(field(x, "value"))) for x in specs)
 
@@ -355,12 +369,14 @@ def language_rules(app, api):
             items.setdefault(cf_id, {"format": cf_id, "name": name})["score"] = BLOCK
         profile["formatItems"] = list(items.values())
         profile["upgradeAllowed"] = True
+        if profile["name"] == FALLBACK_PROFILE:
+            allow_qualities(profile, FALLBACK_QUALITIES)
         if "language" in profile and profile["language"].get("name") != "Any":
             profile["language"] = {"id": langs["Any"], "name": "Any"}
         if json.dumps(profile, sort_keys=True) != before:
             api("PUT", f"/qualityprofile/{profile['id']}", profile)
             changed.append(profile["name"])
-    record(app, "quality profiles (language rules)", "updated " + ", ".join(changed) if changed else "ok")
+    record(app, "quality profiles (language, DVD fallback)", "updated " + ", ".join(changed) if changed else "ok")
 
 
 # Events after which Radarr/Sonarr ask Jellyfin to rescan. Jellyfin cannot watch an NFS

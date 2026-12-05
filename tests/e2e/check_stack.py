@@ -61,7 +61,7 @@ def arrs():
             except StepError as e:
                 check(f"{app} Jellyfin connection test", False, e)
         formats = {c["name"]: c["id"] for c in api("GET", "/customformat")}
-        wanted = ("Spanish (Latino) language", "Spanish (Latino) in title", "Not English or Spanish")
+        wanted = ("Spanish (Latino) language", "Spanish (Latino) in title", "Unwanted language")
         check(f"{app} has the language custom formats", all(n in formats for n in wanted), sorted(formats))
         profiles = api("GET", "/qualityprofile")
         blocked = all(
@@ -69,11 +69,19 @@ def arrs():
             for q in profiles for n in wanted)
         check(f"{app} every profile blocks Latino / other languages (score -10000), upgrades on",
               blocked and all(q["upgradeAllowed"] for q in profiles))
+        hd = next(q for q in profiles if q["name"] == "HD-1080p")
+        allowed = {m["quality"]["name"] for i in hd["items"] for m in (i.get("items") or [i])
+                   if m["allowed"] and i["allowed"]}
+        check(f"{app} HD-1080p falls back to 720p and DVD, never SDTV/CAM",
+              {"DVD", "WEBDL-720p", "Bluray-1080p"} <= allowed and not allowed & {"SDTV", "CAM", "TELESYNC"},
+              sorted(allowed))
         if app == "radarr":
             check("radarr profile language is Any (not Original)",
                   all(q["language"]["name"] == "Any" for q in profiles), [q["language"]["name"] for q in profiles])
         for title, expect in (("Show.S01E01.1080p.WEB-DL.Doblaje.Latino-GRP", True),
-                              ("Show.S01E01.1080p.WEB-DL.Castellano-GRP", False)):
+                              ("Show.S01E01.1080p.WEB-DL.FRENCH-GRP", True),
+                              ("Show.S01E01.1080p.WEB-DL.Castellano-GRP", False),
+                              ("Show.S01E01.1080p.WEB-DL.JAPANESE-GRP", False)):
             path = "/parse?" + urllib.parse.urlencode({"title": title.replace("S01E01", "2020") if app == "radarr" else title})
             names = [c["name"] for c in api("GET", path).get("customFormats", [])]
             check(f"{app} {'blocks' if expect else 'accepts'} '{title}'", bool(names) == expect, names)

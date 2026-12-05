@@ -309,25 +309,29 @@ use and save. Prowlarr syncs them to Radarr and Sonarr automatically.
 Some public indexers sit behind Cloudflare and need FlareSolverr; that is not yet
 part of this stack (see `TODO.md`).
 
-### Audio language rules (set by init)
+### Audio language and quality rules (set by init)
 
-Radarr and Sonarr accept **English or Spanish (Spain)** releases only. Three
-custom formats score -10000 in every quality profile, so matching releases are
-rejected:
+Radarr and Sonarr accept **English, Spanish (Spain) or Japanese** releases
+only. Three custom formats score -10000 in every quality profile, so matching
+releases are rejected:
 
 | Custom format | Matches |
 | --- | --- |
 | `Spanish (Latino) language` | parsed language "Spanish (Latino)" |
 | `Spanish (Latino) in title` | `Latino`, `LATAM`, `ES-419`, `Lat-Eng`, `Dual Lat`... in the release name |
-| `Not English or Spanish` | no English, Spanish or Unknown language, and no `Dual-Audio` / `English Dub` tag |
+| `Unwanted language` | none of English, Spanish, Japanese or Unknown |
 
-Untagged releases parse as "Unknown" and pass; Sonarr then assumes the
-series' original language (a Japanese anime without an English-dub tag is
-rejected). Profiles allow upgrades, so a file that now scores -10000 is
-replaced when an acceptable release appears. Radarr's profile language is
-"Any" (with "Original", a Spanish dub of an English film is rejected). To
-change the rules, edit `language_rules()` in `bootstrap/bootstrap.py` and run
-init again.
+Untagged releases parse as "Unknown" and pass. Profiles allow upgrades, so a
+file that now scores -10000 is replaced when an acceptable release appears.
+Radarr's profile language is "Any" (with "Original", a Spanish dub of an
+English film is rejected).
+
+The `HD-1080p` profile (the one Seerr uses) also accepts 720p and DVD-level
+releases (DVD, 480p/576p WEB and Blu-ray) when no 1080p exists. Its cutoff
+stays 1080p, so a better copy replaces them. SDTV, CAM and telesync stay off.
+
+To change the rules, edit `language_rules()` and `FALLBACK_QUALITIES` in
+`bootstrap/bootstrap.py` and run init again.
 
 ### Add the stack to the home dashboard (`dashboard.home.lan`)
 
