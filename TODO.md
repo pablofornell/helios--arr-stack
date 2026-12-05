@@ -15,3 +15,9 @@ that Prowlarr cannot pass alone. Add FlareSolverr:
       that needs it.
 - [ ] Add the container to `scripts/verify.sh` and the console status page.
 - [ ] Prove it in the e2e test on the build node (`tests/e2e/`).
+
+## Run the e2e suite again
+
+- [ ] `python3 tests/e2e/launch.py` on the build node: the new check "deluge
+      stops seeding at ratio 1.0" (commit 3b06947) was proven on the live server
+      only, because the Barbecue node did not answer on 05-12-2026.
