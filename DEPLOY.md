@@ -306,8 +306,8 @@ Shows -> `/data/${TV_DIR}` (defaults `/data/media/movies`, `/data/media/tv`).
 
 Prowlarr -> **Indexers** -> **Add Indexer**, pick the sites you are allowed to
 use and save. Prowlarr syncs them to Radarr and Sonarr automatically.
-Some public indexers sit behind Cloudflare and need FlareSolverr; that is not
-part of this stack (out of scope).
+Some public indexers sit behind Cloudflare and need FlareSolverr; that is not yet
+part of this stack (see `TODO.md`).
 
 ### Add the stack to the home dashboard (`dashboard.home.lan`)
 
