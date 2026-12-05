@@ -422,8 +422,17 @@ def seerr():
     for app in ("radarr", "sonarr"):
         prefix, root_env = ARRS[app][0], ARRS[app][1]
         host, port, url_base, ssl = split_url(env(f"{prefix}_URL"))
-        if any(s["hostname"] == host and int(s["port"]) == port for s in api("GET", f"/settings/{app}")):
-            record("seerr", f"{app} server", "ok")
+        root = env(root_env).rstrip("/")
+        existing = next((s for s in api("GET", f"/settings/{app}") if s["hostname"] == host and int(s["port"]) == port), None)
+        if existing is not None:
+            dirs = ["activeDirectory"] + (["activeAnimeDirectory"] if app == "sonarr" else [])
+            stale = [k for k in dirs if (existing.get(k) or "").rstrip("/") != root]
+            if stale:  # root folder moved (e.g. MOVIES_DIR/TV_DIR changed)
+                body = {k: v for k, v in existing.items() if k != "id"}  # id is read-only in the body
+                api("PUT", f"/settings/{app}/{existing['id']}", {**body, **{k: root for k in stale}})
+                record("seerr", f"{app} server", "updated " + ",".join(stale))
+            else:
+                record("seerr", f"{app} server", "ok")
             continue
         arr = arr_api(prefix, "v3")
         profiles = arr("GET", "/qualityprofile")
@@ -431,7 +440,7 @@ def seerr():
         server = {
             "name": app.capitalize(), "hostname": host, "port": port, "apiKey": env(f"{prefix}_API_KEY"),
             "useSsl": ssl, "baseUrl": url_base, "activeProfileId": profile["id"],
-            "activeProfileName": profile["name"], "activeDirectory": env(root_env).rstrip("/"),
+            "activeProfileName": profile["name"], "activeDirectory": root,
             "is4k": False, "isDefault": True, "externalUrl": "", "syncEnabled": True,
             "preventSearch": False, "tags": [],
         }
