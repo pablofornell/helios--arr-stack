@@ -21,4 +21,5 @@ Uindex and 1337x fail with "blocked by CloudFlare Protection". Add FlareSolverr:
 
 - [ ] `python3 tests/e2e/launch.py` on the build node: the new check "deluge
       stops seeding at ratio 1.0" (commit 3b06947) was proven on the live server
-      only, because the Barbecue node did not answer on 05-12-2026.
+      only, because the Barbecue node did not answer on 05-12-2026. Same for
+      the new "Jellyfin connection" checks (Radarr/Sonarr refresh Jellyfin on import).

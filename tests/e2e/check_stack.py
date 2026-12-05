@@ -48,6 +48,17 @@ def arrs():
         rename = "renameMovies" if app == "radarr" else "renameEpisodes"
         check(f"{app} {rename} on", api("GET", "/config/naming").get(rename) is True)
         check(f"{app} hardlinks on", api("GET", "/config/mediamanagement").get("copyUsingHardlinks") is True)
+        jf = [n for n in api("GET", "/notification") if n["implementation"] == "MediaBrowser"]
+        check(f"{app} has exactly one Jellyfin connection, library update on import",
+              len(jf) == 1 and jf[0].get("onDownload") is True and jf[0].get("onUpgrade") is True
+              and {f["name"]: f.get("value") for f in jf[0]["fields"]}.get("updateLibrary") is True,
+              [n["name"] for n in jf])
+        if jf:
+            try:
+                api("POST", "/notification/test", jf[0])
+                check(f"{app} Jellyfin connection test", True)
+            except StepError as e:
+                check(f"{app} Jellyfin connection test", False, e)
         web_login(app, prefix, api)
 
 

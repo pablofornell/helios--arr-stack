@@ -40,6 +40,8 @@ def redact(text):
     for name in SECRETS:
         if os.environ.get(name):
             text = text.replace(os.environ[name], "***")
+    if JELLYFIN.get("api_key"):  # generated at run time, not in the environment
+        text = text.replace(JELLYFIN["api_key"], "***")
     return text
 
 
@@ -278,7 +280,39 @@ def arr(app):
     else:
         record(app, "hardlinks", "ok")
 
+    jellyfin_connection(app, api)
     web_login(app, prefix, api)
+
+
+# Events after which Radarr/Sonarr ask Jellyfin to rescan. Jellyfin cannot watch an NFS
+# share for changes, so without this, new files only appear after the 12 h scheduled scan.
+JF_EVENTS = ("onDownload", "onUpgrade", "onImportComplete", "onRename",
+             "onMovieDelete", "onMovieFileDelete", "onMovieFileDeleteForUpgrade",
+             "onSeriesDelete", "onEpisodeFileDelete", "onEpisodeFileDeleteForUpgrade")
+
+
+def jellyfin_connection(app, api):
+    """Create or update the "Emby / Jellyfin" connection that refreshes the library on import."""
+    host, port, url_base, ssl = split_url(env("JELLYFIN_URL"))
+    values = {"host": host, "port": port, "useSsl": ssl, "urlBase": url_base or "",
+              "apiKey": JELLYFIN["api_key"], "notify": False, "updateLibrary": True}
+    existing = next((n for n in api("GET", "/notification") if n["implementation"] == "MediaBrowser"), None)
+    conn = existing or next(s for s in api("GET", "/notification/schema") if s["implementation"] == "MediaBrowser")
+    events = [k for k in JF_EVENTS if k in conn]
+    # The API may hide the stored apiKey, so it is not compared; a wrong one fails the test below.
+    stale = [k for k, v in values.items() if k != "apiKey" and field(conn, k) != v] + [k for k in events if conn.get(k) is not True]
+    if existing is None or stale:
+        set_fields(conn, values)
+        conn.update({k: True for k in events}, name="Jellyfin", enable=True)
+        if existing is None:
+            api("POST", "/notification", conn)  # the app tests the connection before saving
+            record(app, "Jellyfin connection", "created")
+        else:
+            api("PUT", f"/notification/{existing['id']}", conn)
+            record(app, "Jellyfin connection", "updated " + ",".join(sorted(stale)))
+    else:
+        api("POST", "/notification/test", conn)
+        record(app, "Jellyfin connection", "ok")
 
 
 def web_login(app, prefix, api):
@@ -353,6 +387,8 @@ def prowlarr():
 
 
 JF_CLIENT = 'MediaBrowser Client="Helios Bootstrap", Device="init", DeviceId="helios-bootstrap", Version="1.0"'
+JF_KEY_APP = "Helios Arr"
+JELLYFIN = {}  # api_key, filled by jellyfin() for the Radarr/Sonarr connection
 
 
 def jellyfin():
@@ -392,6 +428,17 @@ def jellyfin():
         call("POST", f"{base}/Library/VirtualFolders?{query}",
              {"LibraryOptions": {"PathInfos": [{"Path": path}]}}, headers)
         record("jellyfin", f"library {name} ({path})", "created")
+
+    keys = call("GET", base + "/Auth/Keys", headers=headers)["Items"]
+    key = next((k["AccessToken"] for k in keys if k.get("AppName") == JF_KEY_APP), None)
+    if key:
+        record("jellyfin", f"API key '{JF_KEY_APP}'", "ok")
+    else:
+        call("POST", base + "/Auth/Keys?" + urllib.parse.urlencode({"app": JF_KEY_APP}), headers=headers)
+        keys = call("GET", base + "/Auth/Keys", headers=headers)["Items"]
+        key = next(k["AccessToken"] for k in keys if k.get("AppName") == JF_KEY_APP)
+        record("jellyfin", f"API key '{JF_KEY_APP}'", "created")
+    JELLYFIN["api_key"] = key
 
 
 # ------------------------------------------------------------------ Seerr
