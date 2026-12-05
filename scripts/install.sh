@@ -389,9 +389,9 @@ write_root_script() {
 
 prepare_dirs() {
   local d sub tdev mdev probe_t probe_m
+  local dl="$DATA_ROOT/${DOWNLOADS_DIR:-torrents}" mv="$DATA_ROOT/${MOVIES_DIR:-media/movies}" tv="$DATA_ROOT/${TV_DIR:-media/tv}"
   for d in "$CONFIG_ROOT" "$CONFIG_ROOT"/{gluetun,deluge,prowlarr,radarr,sonarr,jellyfin/config,jellyfin/cache,seerr} \
-    "$DATA_ROOT" "$DATA_ROOT"/{torrents/{movies,tv},media/{movies,tv}} \
-    "$DATA_ROOT/torrents" "$DATA_ROOT/media"; do
+    "$DATA_ROOT" "$dl" "$dl/movies" "$dl/tv" "$mv" "$tv"; do
     ensure_dir "$d"
   done
 
@@ -409,20 +409,20 @@ prepare_dirs() {
     exit 3
   fi
 
-  for sub in "$CONFIG_ROOT" "$DATA_ROOT/torrents" "$DATA_ROOT/media"; do
+  for sub in "$CONFIG_ROOT" "$dl" "$mv" "$tv"; do
     check_writable "$sub"
   done
 
-  # Hardlinks and atomic moves need torrents/ and media/ on one filesystem.
-  tdev="$(stat -c %d -- "$DATA_ROOT/torrents")"
-  mdev="$(stat -c %d -- "$DATA_ROOT/media")"
+  # Hardlinks and atomic moves need the downloads and the library on one filesystem.
+  tdev="$(stat -c %d -- "$dl")"
+  mdev="$(stat -c %d -- "$mv")"
   if [[ $tdev != "$mdev" ]]; then
-    log_warn "torrents/ and media/ are on DIFFERENT filesystems (device $tdev vs $mdev): hardlinks will not work, imports will copy and double the disk use. Put both under one mount (one NFS export / one disk)."
+    log_warn "downloads and library are on DIFFERENT filesystems (device $tdev vs $mdev): hardlinks will not work, imports will copy and double the disk use. Put both under one mount (one NFS export / one disk)."
   else
-    log_ok "torrents/ and media/ share one filesystem (device $tdev)"
-    probe_t="$DATA_ROOT/torrents/.helios-hardlink-test.$$"
-    probe_m="$DATA_ROOT/media/.helios-hardlink-test.$$"
-    if [[ -w $DATA_ROOT/torrents && -w $DATA_ROOT/media ]]; then
+    log_ok "downloads and library share one filesystem (device $tdev)"
+    probe_t="$dl/.helios-hardlink-test.$$"
+    probe_m="$mv/.helios-hardlink-test.$$"
+    if [[ -w $dl && -w $mv ]]; then
       if : >"$probe_t" 2>/dev/null; then
         if ln -- "$probe_t" "$probe_m" 2>/dev/null; then
           log_ok "hardlink test passed"

@@ -151,7 +151,8 @@ services:
     volumes:
       - ${CONFIG_ROOT:?run scripts/install.sh}/jellyfin/config:/config
       - ${CONFIG_ROOT:?run scripts/install.sh}/jellyfin/cache:/cache
-      - ${DATA_ROOT:?run scripts/install.sh}/media:/data/media:ro
+      - ${DATA_ROOT:?run scripts/install.sh}/${MOVIES_DIR:-media/movies}:/data/${MOVIES_DIR:-media/movies}:ro
+      - ${DATA_ROOT:?run scripts/install.sh}/${TV_DIR:-media/tv}:/data/${TV_DIR:-media/tv}:ro
 
   # ------------------------------------------------------------- requests
   seerr:
@@ -218,9 +219,9 @@ services:
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run scripts/install.sh}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@helios.local}
-      MOVIES_ROOT: /data/media/movies
-      TV_ROOT: /data/media/tv
-      DOWNLOADS_ROOT: /data/torrents
+      MOVIES_ROOT: /data/${MOVIES_DIR:-media/movies}
+      TV_ROOT: /data/${TV_DIR:-media/tv}
+      DOWNLOADS_ROOT: /data/${DOWNLOADS_DIR:-torrents}
     volumes:
       - ./bootstrap:/app:ro
 

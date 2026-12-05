@@ -58,9 +58,11 @@ Then `pct start <CTID>`. On the Proxmox host `/dev/net/tun` must exist
 ls -l /dev/net/tun    # must show: crw-rw-rw- ... 10, 200
 ```
 
-An **unprivileged** LXC maps UID 1000 inside to 101000 on the host. That
-breaks NFS bind mounts (section 1.4). If the data lives on NFS, prefer a VM or
-a privileged container, or mount the NFS share inside the container.
+An **unprivileged** LXC cannot mount NFS itself, and it maps UID 1000 inside
+to 101000 on the host. Mount the share on the Proxmox host and bind it into
+the container (section 1.4). Files then reach the NAS as UID 101000: the
+export must not squash that UID to a user without write access (a share with
+mode 777 and no `all_squash` works; verified on hef-docker, 05-12-2026).
 
 ### 1.3 Docker Engine + compose plugin
 
@@ -75,8 +77,23 @@ Also install `curl` and `openssl` if missing: `sudo apt-get install -y curl open
 
 ### 1.4 Data on NFS (optional)
 
-Mount **one** NFS export that contains both `torrents/` and `media/`. Two
-separate mounts (or two exports) break hardlinks and atomic moves.
+Mount **one** NFS export that contains both the downloads folder and the
+library folders. Two separate mounts (or two exports) break hardlinks and
+atomic moves. If the share already has its own folder names, set
+`MOVIES_DIR`, `TV_DIR` and `DOWNLOADS_DIR` in `.env` (relative to `DATA_ROOT`,
+for example `Films`, `Series`, `Downloads`).
+
+Unprivileged Proxmox LXC: mount on the host, then bind into the container.
+`pct set ... -mpN` on a running container applies live:
+
+```bash
+# on the Proxmox host
+echo 'NAS_IP:/volume1/SHARE/Media /mnt/nas-media nfs vers=3,rw,hard,timeo=600,retrans=2,_netdev,nofail,x-systemd.mount-timeout=120 0 0' | sudo tee -a /etc/fstab
+sudo mkdir -p /mnt/nas-media && sudo systemctl daemon-reload && sudo mount /mnt/nas-media
+sudo pct set <CTID> -mp1 /mnt/nas-media,mp=/mnt/media    # then DATA_ROOT=/mnt/media
+```
+
+Otherwise (VM or privileged LXC), mount it directly:
 
 ```bash
 sudo mkdir -p /srv/helios-data
@@ -144,6 +161,7 @@ editor; do not print the file):
 | `PUID` / `PGID` | `id -u` / `id -g` of the user that owns the data (the NFS anon uid/gid if on NFS) |
 | `CONFIG_ROOT` | local folder for app configs, e.g. `/opt/helios-arr/config` |
 | `DATA_ROOT` | the big storage mount, e.g. `/srv/helios-data` |
+| `MOVIES_DIR` / `TV_DIR` / `DOWNLOADS_DIR` | folder names inside `DATA_ROOT` (defaults `media/movies`, `media/tv`, `torrents`) |
 | `PUBLIC_HOST` | name or IP browsers use for this server (links in the console) |
 | `LAN_SUBNET` | the LAN, e.g. `192.168.1.0/24` (lets Deluge answer LAN clients through Gluetun) |
 | `BIND_ADDRESS` | `0.0.0.0` (all interfaces) or a LAN IP to restrict the web UIs |
@@ -161,8 +179,10 @@ scripts/install.sh
 
 It checks Docker, compose >= 2.20, `/dev/net/tun` and free disk, creates
 `${CONFIG_ROOT}/{gluetun,deluge,prowlarr,radarr,sonarr,jellyfin/config,jellyfin/cache,seerr}`
-and `${DATA_ROOT}/{torrents/{movies,tv},media/{movies,tv}}` owned by
-`PUID:PGID`, and tests that hardlinks work between `torrents/` and `media/`.
+and `${DATA_ROOT}/${DOWNLOADS_DIR}/{movies,tv}`, `${DATA_ROOT}/${MOVIES_DIR}`,
+`${DATA_ROOT}/${TV_DIR}` owned by `PUID:PGID` (defaults: `torrents`,
+`media/movies`, `media/tv`), and tests that hardlinks work between the
+downloads and the library.
 
 If it exits with **code 3**, it needs root for some folders. It prints and
 saves a script such as `/tmp/helios-arr-root-setup.XXXXXX`: run it with
@@ -279,8 +299,8 @@ Replace `HOST` with `PUBLIC_HOST` (or the server IP). Default ports:
 `DELUGE_PASSWORD` are in `.env`. Hand them to the human operator through a
 private channel and advise changing the admin password after the first login.
 
-Then add a library in Jellyfin if init did not: Movies -> `/data/media/movies`,
-Shows -> `/data/media/tv`.
+Then add a library in Jellyfin if init did not: Movies -> `/data/${MOVIES_DIR}`,
+Shows -> `/data/${TV_DIR}` (defaults `/data/media/movies`, `/data/media/tv`).
 
 ### Add indexers in Prowlarr (manual, nothing is preconfigured)
 
