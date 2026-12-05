@@ -222,6 +222,7 @@ services:
       MOVIES_ROOT: /data/${MOVIES_DIR:-media/movies}
       TV_ROOT: /data/${TV_DIR:-media/tv}
       DOWNLOADS_ROOT: /data/${DOWNLOADS_DIR:-torrents}
+      SEED_RATIO: ${SEED_RATIO:-1.0}
     volumes:
       - ./bootstrap:/app:ro
 

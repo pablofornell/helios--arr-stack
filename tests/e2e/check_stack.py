@@ -148,6 +148,10 @@ def deluge():
         check(f"deluge {key} is off", config.get(key) is False, config.get(key))
     check(f"deluge download_location = {E['DOWNLOADS_ROOT']}", config.get("download_location") == E["DOWNLOADS_ROOT"],
           config.get("download_location"))
+    check("deluge stops seeding at ratio 1.0, pauses (not removes)",
+          config.get("stop_seed_at_ratio") is True and config.get("stop_seed_ratio") == 1.0
+          and config.get("remove_seed_at_ratio") is False,
+          {k: config.get(k) for k in ("stop_seed_at_ratio", "stop_seed_ratio", "remove_seed_at_ratio")})
     check("deluge Label plugin enabled", "Label" in rpc(opener, "core.get_enabled_plugins"))
     labels = rpc(opener, "label.get_labels")
     check("deluge labels radarr and tv-sonarr exist (created by the *arr connection tests)",

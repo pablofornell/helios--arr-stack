@@ -172,6 +172,12 @@ def deluge():
         "lsd": False,
         "random_port": False,
         "dht": True,
+        # Fair seeding: upload as much as was downloaded (SEED_RATIO), then pause. Radarr/Sonarr
+        # remove paused torrents that reached the ratio (Completed Download Handling); the
+        # hardlinked copy in the library stays.
+        "stop_seed_at_ratio": True,
+        "stop_seed_ratio": float(os.environ.get("SEED_RATIO") or 1.0),
+        "remove_seed_at_ratio": False,
     }
     current = rpc("core.get_config")
     changes = {k: v for k, v in wanted.items() if current.get(k) != v}
