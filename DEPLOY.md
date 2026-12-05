@@ -105,6 +105,16 @@ On the NFS server map every client to the stack's user, for example
 `(rw,all_squash,anonuid=1000,anongid=1000)`, so `PUID:PGID` can write. Keep
 `CONFIG_ROOT` on a **local** disk: SQLite databases misbehave on NFS.
 
+> **NFS client ownership and mode are not what the NAS enforces.** On the
+> production NAS (hef-nas-4800, UGOS, btrfs mounted with `ugacl`) the export
+> is `all_squash,anonuid=1000,anongid=10`. Inside the CT every file shows as
+> `65534:65534` with mode `777`. On the NAS the same files are `1000:10` and
+> carry a UGOS ACL (the `+` in `ls -l`). **The ACL decides access, not the
+> mode the client sees.** A write can fail with `Permission denied` even
+> though the client shows `rwxrwxrwx`. To diagnose, read the real state on the
+> NAS: `ssh hef-nas-4800 'getfacl -p <path>; ls -ln <path>'`. `chmod` or
+> `chown` from the client cannot fix it.
+
 ---
 
 ## 2. Get the code
@@ -306,6 +316,16 @@ Shows -> `/data/${TV_DIR}` (defaults `/data/media/movies`, `/data/media/tv`).
 
 Prowlarr -> **Indexers** -> **Add Indexer**, pick the sites you are allowed to
 use and save. Prowlarr syncs them to Radarr and Sonarr automatically.
+
+**Tag `movies` (Radarr only):** if the Radarr application in Prowlarr has the tag
+`movies`, Prowlarr syncs to Radarr only the indexers that also have that tag.
+Give `movies` to every new indexer that should reach Radarr. Leave it off
+indexers whose test query has no results in the movie categories. Radarr
+refuses to save those, and Prowlarr logs `400:BadRequest ... /api/v3/indexer`
+on every sync. On hef-docker this applies to LimeTorrents, whose "latest" feed
+has no movies, and to sukebei, which is adult-only. Sonarr has no tag and
+still gets every indexer.
+
 Some public indexers sit behind Cloudflare and need FlareSolverr; that is not yet
 part of this stack (see `TODO.md`).
 
@@ -394,6 +414,9 @@ Revoke the access token afterwards if it is not needed.
 | Radarr/Sonarr "no free space" or cannot import | `DATA_ROOT` not mounted yet at boot | Fix the mount (`_netdev`), then `docker compose up -d` |
 | Port forwarding / "not connectable" in Deluge | NordVPN offers no port forwarding (Dedicated IP add-on included) | **Expected.** Fine for public indexers; private trackers with ratio rules are a problem |
 | Prowlarr has no indexers | None are preconfigured | Section 10 |
+| Prowlarr logs `400:BadRequest [POST] .../api/v3/indexer`, Radarr says "no results in the configured categories" | Radarr refuses an indexer whose test query has no movie results | Section 10, tag `movies`: leave it off that indexer |
+| Seerr/console shows a download "Warning · Deluge is reporting an error"; Deluge torrent in `Error` state with message `Permission denied`, paused | The NAS refused a write. The client still shows `777`, because the UGOS ACL on the NAS decides access (section 1.4). Seen once on 05-12-2026, a few hours after the data moved to the NAS; the cause was not confirmed and the ACL was open again afterwards | Check the ACL on the NAS (`getfacl`). If it allows the write, force a recheck of the torrent and resume it in Deluge (WebUI: right-click -> Force Re-check, then Resume). If it happens again, check the NAS logs at that time |
+| Jellyfin `FFmpeg exited with code 254` / "No such file or directory" | The file was replaced or deleted (for example a dub that the language rules removed) and the library still lists it | Dashboard -> Libraries -> Scan, or `POST /Library/Refresh` |
 | `docker compose pull` fails for `console` | The image is built locally | Use `--ignore-buildable` |
 | `init` fails | An app was not ready yet | Wait, then re-run the init command (idempotent) |
 | `verify.sh` FAIL `public IP equals the HOST public IP` | Traffic is not in the tunnel | Stop using the stack; check Gluetun logs; do not add the NordVPN app to the host |
