@@ -3,7 +3,8 @@
 ## FlareSolverr for Cloudflare-protected indexers
 
 Some public indexers (for example 1337x) sit behind a Cloudflare challenge
-that Prowlarr cannot pass alone. Add FlareSolverr:
+that Prowlarr cannot pass alone. Tested 05-12-2026 from hef-docker: EZTV,
+Uindex and 1337x fail with "blocked by CloudFlare Protection". Add FlareSolverr:
 
 - [ ] Add a `flaresolverr` service to `compose.yaml`
       (`ghcr.io/flaresolverr/flaresolverr:latest`, port 8191, on the `helios`
